@@ -32,12 +32,66 @@ const amount=x=>x.unit||((x.q||1)+' '+x.u),cal=x=>totals([x])[0]
 function go(d,v=0){day=d;view=v;sheet.close();render();window.scrollTo(0,0)}
 function calendar(){modal('Choose date',`<input type="date" value="${day}" onchange="if(this.value)go(this.value)"><p><button class="soft wide" onclick="go(today())">Today</button></p>`)}
 window.addEventListener('storage',e=>{if(e.key===key&&e.newValue){data=JSON.parse(e.newValue);sheet.close();toast.innerHTML='';render()}})
+let metric=1,spanDays=7,periodEnd=null,inspected=null
+function openTrends(){
+  periodEnd=day; inspected=day; go(day,1)
+}
+function period(n,end){
+  spanDays=n;periodEnd=end;inspected=end;render()
+}
+function series(end,n,k){
+  const values=Array.from({length:n},(_,i)=>{
+    const d=shift(end,i+1-n),items=data.days[d]||[]
+    const known=items.filter(x=>x.a[k]!=null)
+    return {d,logged:items.length>0,partial:known.length!==items.length,
+      value:known.length?known.reduce((sum,x)=>sum+x.a[k]*x.q,0):null}
+  })
+  const complete=values.filter(v=>v.logged&&!v.partial)
+  return {values,count:complete.length,mean:complete.length?complete.reduce((s,v)=>s+v.value,0)/complete.length:null}
+}
+function trends(){
+  const end=periodEnd||day,n=spanDays,k=metric
+  const {values,count,mean}=series(end,n,k)
+  const selected=values.find(v=>v.d===inspected)||values[n-1]
+  const unit=k?'g':'kcal',round=k?fmt:Math.round
+  const max=Math.max(1,...values.map(v=>v.value||0))
+  const step=10**Math.floor(Math.log10(max))
+  const top=Math.ceil(max/step*2)*step/2
+  const color=colors[k]||'#5365d5'
+  const label=v=>v.value==null?(v.logged?'Unavailable':'No entry'):round(v.value)+' '+unit+(v.partial?' · partial':'')
+  const dates=Object.keys(data.days).filter(d=>data.days[d].length).sort().reverse()
+  return `<section class="trends" style="--metric:${color}">
+  <div class="spread"><h2>Trends</h2><div class="range">${[7,30].map(n=>`<button aria-pressed="${n===spanDays}" onclick="period(${n},periodEnd)">${n} days</button>`).join('')}</div></div>
+  <div class="metrics">${names.map((m,i)=>`<button aria-pressed="${k===i}" onclick="metric=${i};render()">${m}</button>`).join('')}</div>
+  <div class="card pad">
+  <div class="spread"><button aria-label="Earlier period" class="round" onclick="period(spanDays,shift(periodEnd,-spanDays))">${icons['chevron-left']}</button><button onclick="choosePeriod()">${pretty(values[0].d)} – ${pretty(end)}</button><button aria-label="Later period" class="round" ${end>=today()?'disabled':''} onclick="period(spanDays,shift(periodEnd,spanDays)>today()?today():shift(periodEnd,spanDays))">${icons['chevron-right']}</button></div>
+  <small>${names[k]} · Daily average</small>
+  <div class="spread"><strong class="average">${mean==null?'—':round(mean)} <span class="unit">${unit}</span></strong><small>${count} of ${n} days counted</small></div>
+  <div class="plot">
+  ${[100,50,0].map(p=>`<div class="tick" style="bottom:${p}%"><span>${fmt(top*p/100)}</span></div>`).join('')}
+  ${mean==null?'':`<div class="mean" style="bottom:${100*mean/top}%"></div>`}
+  ${values.map((v,i)=>`<button aria-label="${pretty(v.d)}, ${label(v)}" aria-pressed="${v.d===selected.d}" onclick="inspectDay('${v.d}')" class="bar ${v.partial?'partial':''} ${n===30?'dense':''}">
+    ${v.value==null?`<i>${v.logged?'?':'·'}</i>`:`<span style="height:max(3px,${v.value*100/top}%)"></span>`}
+    ${n===7||[0,6,12,18,24,29].includes(i)?`<small>${n===7?date(v.d).toLocaleDateString('en',{weekday:'short'}):date(v.d).getDate()}</small>`:''}</button>`).join('')}
+  </div>
+  <button class="row focusday" onclick="go('${selected.d}')"><span class="grow">${pretty(selected.d)}<small>Open diary</small></span>${label(selected)}${icons['chevron-right']}</button>
+  <small class="hint">${!values.some(v=>v.logged)?'Log food to see your first bar. Days without entries stay blank.':'Tap a day to see its total. The dashed line shows the average of logged days with complete '+names[k].toLowerCase()+' data.'}</small>
+  ${values.some(v=>v.partial)?'<small class="hint">Striped bars are partial. A question mark means no value was supplied. Both are excluded from the average.</small>':''}
+  </div>
+  ${end!==today()?'<button class="soft wide" onclick="period(spanDays,today())">Back to today</button>':''}
+  ${dates.length?`<details><summary>Daily logs (${dates.length})</summary>${dates.map(d=>`<button class="card pad wide grow" onclick="go('${d}')"><div class="spread"><b>${pretty(d)}</b>${totals(data.days[d])[0]} kcal</div>${stats(data.days[d])}</button>`).join('')}</details>`:''}
+  </section>`
+}
+function inspectDay(d){inspected=d;render()}
+function choosePeriod(){
+  modal('Period ending',`<input type="date" value="${periodEnd}" onchange="if(this.value){sheet.close();period(spanDays,this.value)}"><p><button class="soft wide" onclick="sheet.close();period(spanDays,today())">Today</button></p>`)
+}
+
 function render(){
 let items=log(),y=data.days[shift(day,-1)]||[]
-nav.innerHTML=`<button class="${!view?'active':''}" onclick="go(today())">${icons['book-open']}Diary</button><button class="primary" onclick="add()">${icons.plus} Add food</button><button class="${view?'active':''}" onclick="go(day,1)">${icons.history}History</button>`
-page.innerHTML=`<header><div class="flex"><span class="logo">${icons.sprout}</span><h1>Sprig</h1></div><div class="flex"><button class="round" aria-label="Search foods" onclick="add()">${icons.search}</button><button class="round" aria-label="Settings" onclick="settings()">${icons.settings}</button></div></header>`
-if(view){let days=Object.keys(data.days).filter(d=>data.days[d].length).sort().reverse()
-page.innerHTML+='<h2>History</h2>'+(days.map(d=>`<button class="card pad wide grow" onclick="go('${d}')"><div class="spread"><b>${pretty(d)}</b>${totals(data.days[d])[0]} kcal</div>${stats(data.days[d])}</button>`).join('')||'<p>Days with logged food will appear here.</p>');return}
+nav.innerHTML=`<button class="${!view?'active':''}" onclick="go(today())">${icons['book-open']}Diary</button><button class="primary" onclick="add()">${icons.plus} Add food</button><button class="${view?'active':''}" onclick="openTrends()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4v16h17M9 15v-4m5 4V5m5 10V8"/></svg>Trends</button>`
+page.innerHTML=`<header><div class="flex"><span class="logo">${icons.sprout}</span><h1>Sprig</h1></div><div class="flex"><button class="round" aria-label="Settings" onclick="settings()">${icons.settings}</button></div></header>`
+if(view){page.innerHTML+=trends();return}
 let t=totals(items)
 page.innerHTML+=`<div class="dates"><button aria-label="Previous day" onclick="go(shift(day,-1))">${icons['chevron-left']}</button><button onclick="calendar()">${icons['calendar-days']} ${day===today()?'Today, ':day===shift(today(),-1)?'Yesterday, ':date(day).toLocaleDateString('en',{weekday:'short'})+', '}${pretty(day)}</button><button aria-label="Next day" onclick="go(shift(day,1))">${icons['chevron-right']}</button></div>
 <div class="hero"><img src="green_salad.png" alt=""><div class="label">${icons.flame} Calories</div><span class="num">${t[0]}</span> <b class="unit">kcal</b>${stats(items)}</div>
@@ -150,7 +204,7 @@ let valid=x=>typeof x.n==='string'&&typeof x.u==='string'&&Number.isFinite(x.g)&
 if(!d.days||Array.isArray(d.days)||typeof d.days!=='object'||!Object.keys(d.days).every(k=>/^\d{4}-\d\d-\d\d$/.test(k)&&dateKey(date(k))===k)||![d.saved,d.recent,...Object.values(d.days)].every(a=>Array.isArray(a)&&a.every(valid)))throw Error()
 if(confirm('Replace this diary with '+Object.keys(d.days).length+' days from your backup?'))save(()=>data=d,'Restored')
 }catch{alert('Unable to read this Sprig backup.')}}
-function rollover(){let t=today();if(t!==lastDay&&!sheet.open){if(day===lastDay)day=t;lastDay=t;render()}}
+function rollover(){let t=today();if(t!==lastDay&&!sheet.open){if(periodEnd===lastDay){periodEnd=t;if(inspected===lastDay)inspected=t}if(day===lastDay)day=t;lastDay=t;render()}}
 document.addEventListener('visibilitychange',rollover);setInterval(rollover,60000)
 render()
 if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').then(()=>navigator.storage?.persist?.()).catch(console.warn)
